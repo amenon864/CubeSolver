@@ -9,24 +9,40 @@ import type { CubeColor } from '@/types/cube';
 interface WebcamCaptureProps {
   onColors?: (colors: CubeColor[]) => void;
   showOverlay?: boolean;
+  /** If provided, live-detection hook will draw into this canvas instead */
+  externalOverlayRef?: React.RefObject<HTMLCanvasElement | null>;
   active?: boolean;
   className?: string;
+  videoRef?: React.RefObject<HTMLVideoElement | null>;
 }
 
-export function WebcamCapture({ onColors, showOverlay = true, active = true, className }: WebcamCaptureProps) {
-  const { videoRef, isReady, error, start, stop } = useWebcam();
-  const overlayRef = useRef<HTMLCanvasElement>(null);
-  const { detectedColors, snapshot } = useColorDetection(videoRef, { enabled: active && isReady });
+export function WebcamCapture({
+  onColors,
+  showOverlay = true,
+  externalOverlayRef,
+  active = true,
+  className,
+  videoRef: externalVideoRef,
+}: WebcamCaptureProps) {
+  const internal = useWebcam();
+  const videoRef = externalVideoRef ?? internal.videoRef;
+  const { isReady, error, start, stop } = internal;
+
+  const internalOverlayRef = useRef<HTMLCanvasElement>(null);
+  const overlayRef = externalOverlayRef ?? internalOverlayRef;
+
+  const { detectedColors } = useColorDetection(videoRef, { enabled: showOverlay && active && isReady });
 
   useEffect(() => {
     if (active) start(); else stop();
     return stop;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
-  // Draw overlay whenever detected colors change
+  // Draw the single-face scan grid overlay (only during scanning, not solving)
   useEffect(() => {
-    if (!showOverlay || !overlayRef.current || !isReady) return;
-    const canvas = overlayRef.current;
+    if (!showOverlay || externalOverlayRef || !overlayRef.current || !isReady) return;
+    const canvas = overlayRef.current as HTMLCanvasElement;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const video = videoRef.current;
@@ -36,7 +52,7 @@ export function WebcamCapture({ onColors, showOverlay = true, active = true, cla
     }
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     drawGridOverlay(ctx, canvas, detectedColors, COLOR_HEX);
-  }, [detectedColors, showOverlay, isReady]);
+  }, [detectedColors, showOverlay, externalOverlayRef, isReady, overlayRef, videoRef]);
 
   useEffect(() => {
     if (detectedColors) onColors?.(detectedColors);
@@ -55,23 +71,14 @@ export function WebcamCapture({ onColors, showOverlay = true, active = true, cla
 
   return (
     <div className={`relative rounded-lg overflow-hidden bg-black ${className}`}>
-      {/* Hidden video element */}
-      <video
-        ref={videoRef}
-        className="w-full h-full object-cover"
-        muted
-        playsInline
+      <video ref={videoRef} className="w-full h-full object-cover" muted playsInline />
+      <canvas
+        ref={overlayRef as React.RefObject<HTMLCanvasElement>}
+        className="absolute inset-0 w-full h-full pointer-events-none"
       />
-      {/* Overlay canvas */}
-      {showOverlay && (
-        <canvas
-          ref={overlayRef}
-          className="absolute inset-0 w-full h-full pointer-events-none"
-        />
-      )}
       {!isReady && (
         <div className="absolute inset-0 flex items-center justify-center bg-gray-900">
-          <p className="text-gray-400 text-sm">Starting camera...</p>
+          <p className="text-gray-400 text-sm">Starting camera…</p>
         </div>
       )}
     </div>

@@ -1,12 +1,17 @@
 import { useRef, useEffect, useState, useCallback } from 'react';
 import type { CubeColor } from '@/types/cube';
-import { detectFaceColors } from '@/lib/color/colorDetector';
+import { detectFaceColors, getFaceGrid, samplePatch } from '@/lib/color/colorDetector';
 import { buildClassifier } from '@/lib/color/colorCalibration';
-import type { ColorClassifier } from '@/lib/color/colorClassifier';
+import type { ColorClassifier, RGB } from '@/lib/color/colorClassifier';
 
 interface UseColorDetectionOptions {
   intervalMs?: number;
   enabled?: boolean;
+}
+
+export interface FaceSnapshot {
+  colors: CubeColor[];
+  rawRgbs: RGB[];
 }
 
 export function useColorDetection(
@@ -18,22 +23,34 @@ export function useColorDetection(
   const [detectedColors, setDetectedColors] = useState<CubeColor[] | null>(null);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  const captureFrame = useCallback((): CubeColor[] | null => {
+  const captureSnapshot = useCallback((): FaceSnapshot | null => {
     const video = videoRef.current;
     if (!video || video.readyState < 2) return null;
 
-    if (!canvasRef.current) {
-      canvasRef.current = document.createElement('canvas');
-    }
+    if (!canvasRef.current) canvasRef.current = document.createElement('canvas');
     const canvas = canvasRef.current;
     canvas.width = video.videoWidth || 640;
     canvas.height = video.videoHeight || 480;
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
-
     ctx.drawImage(video, 0, 0);
-    return detectFaceColors(ctx, canvas, classifierRef.current);
+
+    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const regions = getFaceGrid(canvas.width, canvas.height);
+
+    const colors: CubeColor[] = [];
+    const rawRgbs: RGB[] = [];
+
+    for (const region of regions) {
+      const cx = region.x * canvas.width;
+      const cy = region.y * canvas.height;
+      const rgb = samplePatch(imageData, cx, cy, region.size);
+      rawRgbs.push(rgb);
+      colors.push(classifierRef.current.classify(rgb));
+    }
+
+    return { colors, rawRgbs };
   }, [videoRef]);
 
   useEffect(() => {
@@ -43,18 +60,14 @@ export function useColorDetection(
     }
 
     intervalRef.current = setInterval(() => {
-      const colors = captureFrame();
-      if (colors) setDetectedColors(colors);
+      const snapshot = captureSnapshot();
+      if (snapshot) setDetectedColors(snapshot.colors);
     }, intervalMs);
 
-    return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    };
-  }, [enabled, intervalMs, captureFrame]);
+    return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
+  }, [enabled, intervalMs, captureSnapshot]);
 
-  const snapshot = useCallback((): CubeColor[] | null => {
-    return captureFrame();
-  }, [captureFrame]);
+  const snapshot = useCallback((): FaceSnapshot | null => captureSnapshot(), [captureSnapshot]);
 
   return { detectedColors, canvasRef, snapshot, classifier: classifierRef.current };
 }

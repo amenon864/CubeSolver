@@ -12,9 +12,17 @@ export function useWebcam({ width = 640, height = 480 }: UseWebcamOptions = {}) 
   const streamRef = useRef<MediaStream | null>(null);
 
   const start = useCallback(async () => {
+    // Guard: not available during SSR or over plain HTTP on non-localhost
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setError(
+        'Camera API unavailable. Open the app over HTTPS or on localhost.'
+      );
+      return;
+    }
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width, height, facingMode: 'user' },
+        video: { width, height, facingMode: 'environment' },
         audio: false,
       });
       streamRef.current = stream;

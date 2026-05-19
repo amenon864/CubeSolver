@@ -1,18 +1,17 @@
-import { colord } from 'colord';
 import type { CubeColor } from '@/types/cube';
 
 export interface HSV { h: number; s: number; v: number }
 export interface RGB { r: number; g: number; b: number }
 
-// Default HSV centroids for each cube color under neutral lighting
-// These are overridden after calibration
+// Default centroids. These are immediately overridden after the first scan.
+// Values are just rough starting points so classification doesn't crash before calibration.
 const DEFAULT_CENTROIDS: Record<CubeColor, HSV> = {
-  W: { h: 0,   s: 0.05, v: 0.95 },
-  Y: { h: 55,  s: 0.85, v: 0.95 },
-  R: { h: 5,   s: 0.90, v: 0.80 },
-  O: { h: 22,  s: 0.92, v: 0.92 },
-  G: { h: 130, s: 0.80, v: 0.70 },
-  B: { h: 220, s: 0.85, v: 0.75 },
+  W: { h: 0,   s: 0.06, v: 0.92 },
+  Y: { h: 55,  s: 0.88, v: 0.93 },
+  R: { h: 4,   s: 0.90, v: 0.78 },
+  O: { h: 24,  s: 0.93, v: 0.90 },
+  G: { h: 128, s: 0.82, v: 0.68 },
+  B: { h: 218, s: 0.88, v: 0.74 },
 };
 
 export class ColorClassifier {
@@ -24,10 +23,15 @@ export class ColorClassifier {
 
   classify(rgb: RGB): CubeColor {
     const hsv = rgbToHsv(rgb);
+
+    // White: high value, low saturation — hue is irrelevant
+    if (hsv.v > 0.78 && hsv.s < 0.20) return 'W';
+
     let best: CubeColor = 'W';
     let bestDist = Infinity;
 
     for (const [color, centroid] of Object.entries(this.centroids) as [CubeColor, HSV][]) {
+      if (color === 'W') continue; // already handled above
       const dist = hsvDistance(hsv, centroid);
       if (dist < bestDist) {
         bestDist = dist;
@@ -37,10 +41,16 @@ export class ColorClassifier {
     return best;
   }
 
-  updateCentroid(color: CubeColor, samples: RGB[]) {
+  // Update a single centroid by averaging new samples with existing centroid (EMA)
+  updateCentroid(color: CubeColor, samples: RGB[], alpha = 0.7) {
     if (samples.length === 0) return;
-    const hsvSamples = samples.map(rgbToHsv);
-    this.centroids[color] = averageHsv(hsvSamples);
+    const newHsv = averageHsv(samples.map(rgbToHsv));
+    const old = this.centroids[color];
+    this.centroids[color] = {
+      h: circularLerp(old.h, newHsv.h, alpha),
+      s: old.s * (1 - alpha) + newHsv.s * alpha,
+      v: old.v * (1 - alpha) + newHsv.v * alpha,
+    };
   }
 
   getCentroids(): Record<CubeColor, HSV> {
@@ -58,38 +68,49 @@ export function rgbToHsv({ r, g, b }: RGB): HSV {
   const v = max;
 
   if (d !== 0) {
-    if (max === rn) h = ((gn - bn) / d) % 6;
+    if (max === rn)      h = ((gn - bn) / d) % 6;
     else if (max === gn) h = (bn - rn) / d + 2;
-    else h = (rn - gn) / d + 4;
+    else                 h = (rn - gn) / d + 4;
     h = h * 60;
     if (h < 0) h += 360;
   }
   return { h, s, v };
 }
 
-// Weighted HSV distance: hue matters more for chromatic colors, value for white
+// Weighted HSV distance. Hue is circular and only meaningful for chromatic colors.
 function hsvDistance(a: HSV, b: HSV): number {
   // Circular hue distance
   let dh = Math.abs(a.h - b.h);
   if (dh > 180) dh = 360 - dh;
+
   const ds = Math.abs(a.s - b.s);
   const dv = Math.abs(a.v - b.v);
 
-  // If both have low saturation, hue is meaningless — weight value heavily
-  const satWeight = Math.max(a.s, b.s);
-  return (dh / 180) * 2 * satWeight + ds * 1.5 + dv * 0.5;
+  // For low-saturation colors, hue is noise — down-weight it
+  const hueMask = Math.min(a.s, b.s);
+  return (dh / 180) * 2.0 * hueMask + ds * 1.5 + dv * 0.8;
 }
 
 function averageHsv(hsvs: HSV[]): HSV {
-  // Average hue using circular mean
-  let sinSum = 0, cosSum = 0;
-  let sSum = 0, vSum = 0;
+  // Circular mean for hue
+  let sinSum = 0, cosSum = 0, sSum = 0, vSum = 0;
   for (const { h, s, v } of hsvs) {
     sinSum += Math.sin((h * Math.PI) / 180);
     cosSum += Math.cos((h * Math.PI) / 180);
     sSum += s;
     vSum += v;
   }
-  const h = (Math.atan2(sinSum / hsvs.length, cosSum / hsvs.length) * 180) / Math.PI;
-  return { h: h < 0 ? h + 360 : h, s: sSum / hsvs.length, v: vSum / hsvs.length };
+  const n = hsvs.length;
+  const h = (Math.atan2(sinSum / n, cosSum / n) * 180) / Math.PI;
+  return { h: h < 0 ? h + 360 : h, s: sSum / n, v: vSum / n };
+}
+
+function circularLerp(from: number, to: number, t: number): number {
+  let diff = to - from;
+  if (diff > 180)  diff -= 360;
+  if (diff < -180) diff += 360;
+  let result = from + diff * t;
+  if (result < 0)   result += 360;
+  if (result > 360) result -= 360;
+  return result;
 }
