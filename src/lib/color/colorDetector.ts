@@ -20,7 +20,8 @@ export function getFaceGrid(
 ): DetectionRegion[] {
   const shorter = Math.min(canvasWidth, canvasHeight);
   const cellSize = (shorter * gridSize) / 3;
-  const patchSize = Math.max(4, Math.floor(cellSize * 0.4));
+  // Sample only the inner 25% of each cell to avoid sticker borders
+  const patchSize = Math.max(4, Math.floor(cellSize * 0.25));
 
   const startX = canvasWidth / 2 - (cellSize * 1.5);
   const startY = canvasHeight / 2 - (cellSize * 1.5);
